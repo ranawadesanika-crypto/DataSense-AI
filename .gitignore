@@ -1,0 +1,31 @@
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Streamlit private credentials
+.streamlit/secrets.toml
+
+# Environment variables
+.env
+.env.*
+
+# Temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Generated reports
+exports/
+reports/
+
+# IDE settings
+.vscode/
+.idea/

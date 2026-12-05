@@ -1,0 +1,11 @@
+
+streamlit
+pandas
+numpy
+openpyxl
+scikit-learn
+plotly
+pymysql
+ollama
+sqlglot
+reportlab
