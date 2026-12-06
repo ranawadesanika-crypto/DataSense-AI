@@ -24,24 +24,25 @@ def get_ai_settings():
 
 def ask_local_ai(prompt, max_tokens=250):
     settings = get_ai_settings()
-    provider = settings.get("provider", "ollama").lower()
+    provider = str(settings.get("provider", "ollama")).lower()
 
     try:
         if provider == "huggingface":
             from huggingface_hub import InferenceClient
 
             token = settings.get("api_key", "")
-            model = settings.get(
-                "model", "Qwen/Qwen2.5-7B-Instruct-1M"
-            )
+            model = settings.get("model", "")
 
-            if not token or token == "YOUR_NEW_TOKEN":
-                return "AI_ERROR: Hugging Face token is missing in Streamlit Secrets."
+            if not token or not model:
+                return (
+                    "AI_UNAVAILABLE: Cloud AI configuration is incomplete. "
+                    "Please check the AI settings."
+                )
 
             client = InferenceClient(
                 model=model,
                 api_key=token,
-                timeout=90
+                timeout=60
             )
 
             response = client.chat_completion(
@@ -54,29 +55,55 @@ def ask_local_ai(prompt, max_tokens=250):
             )
 
             answer = response.choices[0].message.content
-            return answer.strip() if answer else "The AI returned an empty response."
+            return answer.strip() if answer else "AI returned an empty response."
 
-        import ollama
+        if provider == "ollama":
+            import ollama
 
-        response = ollama.chat(
-            model=MODEL_NAME,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": str(prompt)}
-            ],
-            options={"temperature": 0.2},
-            keep_alive="10m"
+            response = ollama.chat(
+                model=MODEL_NAME,
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": str(prompt)}
+                ],
+                options={"temperature": 0.2},
+                keep_alive="10m"
+            )
+
+            return response["message"]["content"].strip()
+
+        return (
+            f"AI_UNAVAILABLE: Unknown AI provider '{provider}'. "
+            "Check the AI configuration."
         )
 
-        return response["message"]["content"].strip()
-
     except Exception as error:
-        return f"AI_ERROR: {type(error).__name__}: {error}"
+        error_text = str(error)
+
+        if "model_not_supported" in error_text or "not supported by any provider" in error_text:
+            return (
+                "AI_UNAVAILABLE: The configured Hugging Face model is not "
+                "supported by your enabled inference providers. "
+                "Dataset upload, storage and analytics remain available."
+            )
+
+        if "401" in error_text or "403" in error_text:
+            return (
+                "AI_UNAVAILABLE: Hugging Face authentication failed. "
+                "Check your token in Streamlit Secrets."
+            )
+
+        if "402" in error_text or "credit" in error_text.lower():
+            return (
+                "AI_UNAVAILABLE: Cloud inference credits are unavailable. "
+                "Other DataSense AI features remain available."
+            )
+
+        return f"AI_UNAVAILABLE: {type(error).__name__}: {error}"
 
 
 def calculate_dataset_context(df):
     numeric_summary = {}
-
     numeric_df = df.select_dtypes(include=np.number)
 
     if not numeric_df.empty:
