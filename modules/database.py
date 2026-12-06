@@ -5,12 +5,11 @@ import pandas as pd
 import json
 import math
 import certifi
+
 from datetime import date, datetime
 
 
 def get_connection():
-    """Connect to local MySQL or cloud TiDB."""
-
     if "mysql" not in st.secrets:
         raise RuntimeError("MySQL credentials are missing in Streamlit Secrets.")
 
@@ -40,51 +39,57 @@ def get_connection():
     }
 
     if is_cloud:
-        options["ssl"] = {
-            "ca": certifi.where()
-        }
+        options["ssl"] = {"ca": certifi.where()}
 
     return pymysql.connect(**options)
 
 
 def serialize_value(value):
-    """Convert pandas and NumPy values into JSON-safe values."""
-
     if value is None:
         return None
+
+    if isinstance(value, (pd.Timestamp, datetime, date)):
+        return value.isoformat()
+
+    if isinstance(value, (np_integer_types())):
+        return int(value)
+
+    if isinstance(value, (np_float_types())):
+        return None if math.isnan(float(value)) else float(value)
 
     if pd.isna(value):
         return None
 
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-
     if hasattr(value, "item"):
-        value = value.item()
-
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
+        return value.item()
 
     return value
 
 
-def save_dataset_info(name, rows, columns):
-    """Save dataset metadata and return its ID."""
+def np_integer_types():
+    import numpy as np
+    return (np.integer,)
 
-    if not str(name).strip():
-        raise ValueError("Dataset name cannot be empty.")
 
+def np_float_types():
+    import numpy as np
+    return (np.floating,)
+
+
+def save_dataset_info(dataset_name, total_rows, total_columns):
     connection = get_connection()
 
     try:
         with connection.cursor() as cursor:
-            cursor.execute(
-                """
+            query = """
                 INSERT INTO dataset_history
                 (dataset_name, total_rows, total_columns)
                 VALUES (%s, %s, %s)
-                """,
-                (str(name).strip(), int(rows), int(columns))
+            """
+
+            cursor.execute(
+                query,
+                (str(dataset_name), int(total_rows), int(total_columns))
             )
 
             dataset_id = cursor.lastrowid
@@ -100,48 +105,35 @@ def save_dataset_info(name, rows, columns):
         connection.close()
 
 
-def save_dataset_records(dataset_id, dataframe):
-    """Save dataset records in batches."""
-
-    if dataframe is None:
-        raise ValueError("No dataset supplied.")
-
-    if not isinstance(dataframe, pd.DataFrame):
-        raise TypeError("Expected a pandas DataFrame.")
-
-    if dataframe.empty:
-        return 0
-
+def save_dataset_records(dataset_id, df):
     connection = get_connection()
 
     try:
         records = []
 
-        for row in dataframe.to_dict(orient="records"):
-            serialized = json.dumps(
-                {
-                    str(key): serialize_value(value)
-                    for key, value in row.items()
-                },
-                ensure_ascii=False,
-                allow_nan=False
+        for _, row in df.iterrows():
+            row_data = {
+                str(column): serialize_value(value)
+                for column, value in row.items()
+            }
+
+            records.append(
+                (int(dataset_id), json.dumps(row_data, default=str))
             )
 
-            records.append((int(dataset_id), serialized))
-
-        batch_size = 500
-
         with connection.cursor() as cursor:
-            for start in range(0, len(records), batch_size):
-                batch = records[start:start + batch_size]
+            query = """
+                INSERT INTO dataset_records
+                (dataset_id, row_data)
+                VALUES (%s, %s)
+            """
 
+            batch_size = 500
+
+            for start in range(0, len(records), batch_size):
                 cursor.executemany(
-                    """
-                    INSERT INTO dataset_records
-                    (dataset_id, row_data)
-                    VALUES (%s, %s)
-                    """,
-                    batch
+                    query,
+                    records[start:start + batch_size]
                 )
 
         connection.commit()
@@ -156,40 +148,23 @@ def save_dataset_records(dataset_id, dataframe):
 
 
 def get_dataset_history():
-    """Retrieve saved dataset history."""
-
     connection = get_connection()
 
     try:
         query = """
-            SELECT
-                dataset_id,
-                dataset_name,
-                total_rows,
-                total_columns,
-                upload_date
+            SELECT dataset_id, dataset_name, total_rows,
+                   total_columns, upload_date
             FROM dataset_history
             ORDER BY upload_date DESC
         """
 
-        with connection.cursor() as cursor:
-            cursor.execute(query)
-            records = cursor.fetchall()
-
-            columns = [
-                description[0]
-                for description in cursor.description
-            ]
-
-        return pd.DataFrame(records, columns=columns)
+        return pd.read_sql(query, connection)
 
     finally:
         connection.close()
 
 
 def get_dataset_records(dataset_id):
-    """Retrieve records belonging to a saved dataset."""
-
     connection = get_connection()
 
     try:
@@ -204,51 +179,34 @@ def get_dataset_records(dataset_id):
                 (int(dataset_id),)
             )
 
-            records = cursor.fetchall()
+            rows = cursor.fetchall()
 
-        data = [
-            json.loads(record[0])
-            for record in records
-        ]
+        records = [json.loads(row[0]) for row in rows]
 
-        return pd.DataFrame(data)
+        return pd.DataFrame(records)
 
     finally:
         connection.close()
 
 
 def get_dataset_details(dataset_id):
-    """Retrieve metadata for a particular dataset."""
-
     connection = get_connection()
 
     try:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT
-                    dataset_id,
-                    dataset_name,
-                    total_rows,
-                    total_columns,
-                    upload_date
+                SELECT dataset_id, dataset_name, total_rows,
+                       total_columns, upload_date
                 FROM dataset_history
                 WHERE dataset_id = %s
                 """,
                 (int(dataset_id),)
             )
 
-            record = cursor.fetchone()
+            result = cursor.fetchone()
 
-            if record is None:
-                return None
-
-            columns = [
-                description[0]
-                for description in cursor.description
-            ]
-
-        return dict(zip(columns, record))
+        return result
 
     finally:
         connection.close()

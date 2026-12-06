@@ -1,140 +1,147 @@
 
+import json
 import pandas as pd
 import numpy as np
-import ollama
-import json
+import streamlit as st
 
 MODEL_NAME = "qwen2.5:1.5b"
 
 SYSTEM_PROMPT = """
 You are DataSense AI, a professional data analytics assistant.
-Give accurate, concise and practical answers.
-Use only the supplied dataset information.
-Never invent values, calculations or relationships.
-Clearly state when information is unavailable.
-Prefer short answers with useful bullet points.
+Give accurate, clear and concise answers.
+Use only the dataset information supplied in the prompt.
+Never invent dataset values.
+Explain insights in simple professional language.
 """
 
 
-def calculate_dataset_context(df):
-    if df is None or df.empty:
-        return "No dataset is currently loaded."
-
-    numeric_columns = df.select_dtypes(
-        include=np.number
-    ).columns.tolist()
-
-    context = {
-        "rows": int(len(df)),
-        "columns": int(len(df.columns)),
-        "column_names": list(df.columns),
-        "data_types": df.dtypes.astype(str).to_dict(),
-        "missing_values": df.isnull().sum().to_dict(),
-        "duplicate_rows": int(df.duplicated().sum()),
-        "sample_records": df.head(3).replace(
-            {np.nan: None}
-        ).to_dict(orient="records")
-    }
-
-    if numeric_columns:
-        context["numeric_summary"] = (
-            df[numeric_columns]
-            .describe()
-            .round(2)
-            .to_dict()
-        )
-
-    return json.dumps(
-        context,
-        default=str,
-        ensure_ascii=False
-    )
+def get_ai_settings():
+    try:
+        return dict(st.secrets.get("ai", {}))
+    except Exception:
+        return {}
 
 
 def ask_local_ai(prompt, max_tokens=250):
+    settings = get_ai_settings()
+    provider = settings.get("provider", "ollama").lower()
+
     try:
+        if provider == "huggingface":
+            from huggingface_hub import InferenceClient
+
+            token = settings.get("api_key", "")
+            model = settings.get(
+                "model", "Qwen/Qwen2.5-7B-Instruct-1M"
+            )
+
+            if not token or token == "YOUR_NEW_TOKEN":
+                return "AI_ERROR: Hugging Face token is missing in Streamlit Secrets."
+
+            client = InferenceClient(
+                model=model,
+                api_key=token,
+                timeout=90
+            )
+
+            response = client.chat_completion(
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": str(prompt)}
+                ],
+                max_tokens=max_tokens,
+                temperature=0.2
+            )
+
+            answer = response.choices[0].message.content
+            return answer.strip() if answer else "The AI returned an empty response."
+
+        import ollama
+
         response = ollama.chat(
             model=MODEL_NAME,
             messages=[
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT
-                },
-                {
-                    "role": "user",
-                    "content": str(prompt)
-                }
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": str(prompt)}
             ],
-            options={
-                "temperature": 0.2,
-                "num_predict": max_tokens,
-                "num_ctx": 2048
-            },
+            options={"temperature": 0.2},
             keep_alive="10m"
         )
 
         return response["message"]["content"].strip()
 
     except Exception as error:
-        return (
-            "Local AI could not generate a response.\n\n"
-            "Check whether Ollama is running and the model "
-            f"'{MODEL_NAME}' is installed.\n\n"
-            f"Technical details: {error}"
+        return f"AI_ERROR: {type(error).__name__}: {error}"
+
+
+def calculate_dataset_context(df):
+    numeric_summary = {}
+
+    numeric_df = df.select_dtypes(include=np.number)
+
+    if not numeric_df.empty:
+        numeric_summary = (
+            numeric_df.describe()
+            .replace({np.nan: None})
+            .to_dict()
         )
+
+    context = {
+        "rows": int(df.shape[0]),
+        "columns": int(df.shape[1]),
+        "column_names": list(map(str, df.columns)),
+        "dtypes": {
+            str(column): str(dtype)
+            for column, dtype in df.dtypes.items()
+        },
+        "missing_values": {
+            str(column): int(value)
+            for column, value in df.isnull().sum().items()
+        },
+        "duplicate_rows": int(df.duplicated().sum()),
+        "sample_records": df.head(3).to_dict(orient="records"),
+        "numeric_summary": numeric_summary
+    }
+
+    return json.dumps(context, default=str, indent=2)
 
 
 def generate_ai_insights(df):
-    if df is None or df.empty:
-        return "Please upload a dataset first."
-
     context = calculate_dataset_context(df)
 
     prompt = f"""
-Analyze this dataset.
+Analyze this dataset and prepare a professional data analysis report.
 
-DATASET:
-{context}
-
-Provide a concise professional report:
-
+Include:
 1. Dataset overview
 2. Important observations
 3. Data quality issues
-4. Numerical insights
-5. Three practical recommendations
-6. Suggested next analysis
+4. Numerical trends
+5. Possible anomalies
+6. Practical recommendations
 
-Use actual supplied values wherever possible.
-Do not invent correlations or business conclusions.
-Keep the response concise and structured.
+Dataset information:
+{context}
+
+Do not invent information that is not present in the dataset.
 """
 
-    return ask_local_ai(prompt, max_tokens=400)
+    return ask_local_ai(prompt, max_tokens=700)
 
 
 def answer_dataset_question(df, question):
-    if df is None or df.empty:
-        return "Please upload a dataset first."
-
-    if not question or not str(question).strip():
-        return "Please enter a question."
-
     context = calculate_dataset_context(df)
 
     prompt = f"""
-DATASET:
+Answer the user's question using the dataset information below.
+
+Dataset information:
 {context}
 
-QUESTION:
+User question:
 {question}
 
-Answer directly using the available dataset information.
-
-Include relevant values if available.
-Explain briefly.
-If the information is insufficient, say so.
-Keep the answer within approximately 150 words.
+Give a clear and useful answer. Do not invent values.
 """
 
-    return ask_local_ai(prompt, max_tokens=180)
+    return ask_local_ai(prompt, max_tokens=400)
