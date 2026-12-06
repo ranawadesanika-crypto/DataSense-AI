@@ -4,23 +4,47 @@ import pymysql
 import pandas as pd
 import json
 import math
+import certifi
 from datetime import date, datetime
 
 
 def get_connection():
-    """Create a MySQL database connection."""
+    """Connect to local MySQL or cloud TiDB."""
 
-    return pymysql.connect(
-        host=st.secrets["mysql"]["host"],
-        user=st.secrets["mysql"]["user"],
-        password=st.secrets["mysql"]["password"],
-        database=st.secrets["mysql"]["database"],
-        charset="utf8mb4",
-        connect_timeout=10,
-        read_timeout=30,
-        write_timeout=30,
-        autocommit=False
-    )
+    if "mysql" not in st.secrets:
+        raise RuntimeError("MySQL credentials are missing in Streamlit Secrets.")
+
+    config = st.secrets["mysql"]
+
+    required = ["host", "user", "password", "database"]
+    missing = [key for key in required if not config.get(key)]
+
+    if missing:
+        raise RuntimeError(
+            f"Missing MySQL settings: {', '.join(missing)}"
+        )
+
+    is_cloud = bool(config.get("cloud", False))
+
+    options = {
+        "host": config["host"],
+        "user": config["user"],
+        "password": config["password"],
+        "database": config["database"],
+        "port": int(config.get("port", 4000 if is_cloud else 3306)),
+        "charset": "utf8mb4",
+        "connect_timeout": 15,
+        "read_timeout": 30,
+        "write_timeout": 30,
+        "autocommit": False
+    }
+
+    if is_cloud:
+        options["ssl"] = {
+            "ca": certifi.where()
+        }
+
+    return pymysql.connect(**options)
 
 
 def serialize_value(value):
@@ -60,11 +84,7 @@ def save_dataset_info(name, rows, columns):
                 (dataset_name, total_rows, total_columns)
                 VALUES (%s, %s, %s)
                 """,
-                (
-                    str(name).strip(),
-                    int(rows),
-                    int(columns)
-                )
+                (str(name).strip(), int(rows), int(columns))
             )
 
             dataset_id = cursor.lastrowid
